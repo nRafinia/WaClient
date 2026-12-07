@@ -1403,14 +1403,20 @@ async fn mark_chat_read(sh: &Shared, client: &Arc<Client>, chat_jid: &str) {
     if unread <= 0 {
         return;
     }
+    // What the user has seen right now: a message that arrives while the
+    // receipts go out must not be covered by the range pushed to the phone.
+    let seen = match parse_jid(sh, chat_jid) {
+        Some(chat) => crate::account::newest_range(sh, client, &chat, chat_jid).await,
+        None => None,
+    };
     if !settings::effective_read_receipts(&sh.settings(), receipts_off) {
         // Read receipts are off (globally or for this chat): the chat counts
         // as read here only; its messages stay unreceipted for a later
         // `SendReadReceiptsNow`.
-        if let Err(e) = sh.store.mark_chat_read(chat_jid) {
-            log::error!("mark_chat_read failed: {e}");
-        }
-        sh.emit(UiEvent::ChatsChanged);
+        // The phone still learns that the chat was read (own devices only,
+        // nothing goes to the sender).
+        reset_unread_locally(sh, chat_jid);
+        spawn_read_sync(sh, client, chat_jid, seen);
         return;
     }
     let Some(chat) = parse_jid(sh, chat_jid) else {
@@ -1439,6 +1445,7 @@ async fn mark_chat_read(sh: &Shared, client: &Arc<Client>, chat_jid: &str) {
     // badge must not stick just because no receipt could be sent.
     if needs_local_reset(acked.len(), complete) {
         reset_unread_locally(sh, chat_jid);
+        spawn_read_sync(sh, client, chat_jid, seen);
         return;
     }
     // On a partial failure the rest stays counted so the user can retry by
@@ -1451,6 +1458,21 @@ async fn mark_chat_read(sh: &Shared, client: &Arc<Client>, chat_jid: &str) {
         }
         sh.emit(UiEvent::ChatsChanged);
     }
+    if complete {
+        spawn_read_sync(sh, client, chat_jid, seen);
+    }
+}
+
+/// Tells the phone (and other devices) that the chat was read here: the
+/// `markChatAsRead` app-state mutation. Read receipts alone do not clear the
+/// phone's badge. It can wait on the app-state collection for a long time, so
+/// it runs off the control worker.
+fn spawn_read_sync(sh: &Shared, client: &Arc<Client>, chat_jid: &str, seen: Option<crate::account::NewestRange>) {
+    let Some(seen) = seen else {
+        log::debug!("MarkChatRead sync skipped: {} has no messages", redact(chat_jid));
+        return;
+    };
+    sh.tasks.spawn(crate::account::sync_chat_read(sh.clone(), client.clone(), chat_jid.to_string(), seen));
 }
 
 /// True when every batch went out but no receipt was acknowledged, so the

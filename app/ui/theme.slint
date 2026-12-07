@@ -4,6 +4,15 @@ export global PopupState {
     in-out property <int> open;
 }
 
+// True while the right mouse button is held. Set from Rust (drop_paste.rs, the window
+// event hook, which runs before Slint routes the press). StyledText, the reaction chips,
+// poll rows and the contact card accept every mouse button; a bubble's overlay
+// (chat_view.slint) is enabled only while this is true, so it takes the right click and
+// leaves every left click alone.
+export global MsgCtx {
+    in-out property <bool> right-down;
+}
+
 export global Theme {
     // Dark or light palette; set from Rust (app/appearance_ui.rs) from the
     // Theme setting (System / Light / Dark / Scheduled).

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.14.0
+
+### Added
+
+- Click the quoted box inside a reply to jump to the original message: the chat scrolls to it
+  (loading older history around it when needed) and flashes it briefly. When the original is no
+  longer stored a short "The original message isn't available" toast shows instead. An open in-chat search is closed first. Right-click on
+  the quote still opens the message menu. Pop-out windows do not have this yet.
+
+### Fixed
+
+- Read state now syncs both ways with the phone. Reading a chat in WaClient also tells the phone
+  (the `markChatAsRead` app-state mutation, sent even when read receipts are off), so its unread
+  badge clears. A chat read on the phone clears the badge here too, keeping only messages newer
+  than what the phone had seen, and is also found when the phone addresses it by its LID form.
+- Right-click on a message now opens the message menu on the parts of a bubble that swallowed
+  it: the hover bar (react / reply / arrow, top right of every bubble), the picture, video,
+  sticker, voice, document and link-preview cards, "Show in folder", the translation links and the
+  footer arrow. It also opens over links and formatted text, reaction chips, poll options and the
+  contact card (including in pop-out windows), while left clicks, links and text selection behave as before.
+
 ## 0.13.0
 
 ### Added

@@ -374,16 +374,12 @@ pub async fn handle(sh: Shared, event: Arc<Event>, client: Arc<Client>) {
             };
             set_flags(&sh, &chat, None, None, Some(until));
         }
-        Event::MarkChatAsReadUpdate(u) => {
-            let chat = jid::normalize(&client, &u.jid, None).await;
-            match u.action.read {
-                Some(true) => {
-                    if let Err(e) = sh.store.mark_chat_read(&chat) {
-                        log::error!("mark_chat_read failed: {e}");
-                    }
-                    sh.emit(UiEvent::ChatsChanged);
-                }
-                Some(false) => match sh.store.chat(&chat) {
+        Event::MarkChatAsReadUpdate(u) => match u.action.read {
+            Some(true) => apply_phone_read(&sh, &client, &u.jid, read_bound(u.action.message_range.as_option())).await,
+            Some(false) => {
+                let chat = jid::normalize(&client, &u.jid, None).await;
+                sh.account.forget_read_push(&chat);
+                match sh.store.chat(&chat) {
                     Ok(Some(row)) => {
                         let wanted = unread_after_phone_mark(row.unread);
                         if wanted != row.unread {
@@ -393,12 +389,12 @@ pub async fn handle(sh: Shared, event: Arc<Event>, client: Arc<Client>) {
                             sh.emit(UiEvent::ChatsChanged);
                         }
                     }
-                    Ok(None) => {}
+                    Ok(None) => log::warn!("phone marked an unknown chat unread: {}", jid::redact(&chat)),
                     Err(e) => log::error!("reading the chat for a synced unread mark failed: {e}"),
-                },
-                None => {}
+                }
             }
-        }
+            None => {}
+        },
         // App-state events only ever describe the current account: the store
         // and the session are per account.
         Event::DeleteMessageForMeUpdate(u) => {
@@ -423,6 +419,46 @@ pub async fn handle(sh: Shared, event: Arc<Event>, client: Arc<Client>) {
         Event::MissedCall(m) => crate::calls::on_missed(&sh, &client, m).await,
         Event::CallEndedElsewhere(e) => crate::calls::on_ended_elsewhere(&sh, e),
         _ => {}
+    }
+}
+
+/// The newest message the phone had seen when it marked a chat read, in
+/// seconds. `None` (no or empty range) means the whole chat.
+pub fn read_bound(range: Option<&whatsapp_rust::SyncActionMessageRange>) -> Option<i64> {
+    let ts = range?.last_message_timestamp.filter(|t| *t > 0)?;
+    // Some senders use milliseconds.
+    Some(if ts > 100_000_000_000 { ts / 1000 } else { ts })
+}
+
+/// The chat keys a phone-side change may mean: the canonical key first, then
+/// both address forms of the chat (a chat created before the LID mapping was
+/// known is stored under the LID).
+async fn chat_key_candidates(client: &Client, jid: &Jid) -> Vec<String> {
+    let mut keys = vec![jid::normalize(client, jid, None).await];
+    let (pn, lid) = crate::commands::sender_forms(client, jid).await;
+    for form in [pn, lid].into_iter().flatten() {
+        let key = form.to_string();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// Applies "the chat was read on another device": messages up to `bound` count
+/// as read and the counter keeps only what is newer.
+async fn apply_phone_read(sh: &Shared, client: &Client, jid: &Jid, bound: Option<i64>) {
+    let mut found = false;
+    for key in chat_key_candidates(client, jid).await {
+        match sh.store.apply_remote_read(&key, bound) {
+            Ok(hit) => found |= hit,
+            Err(e) => log::error!("applying a read state from the phone failed: {e}"),
+        }
+    }
+    if found {
+        sh.emit(UiEvent::ChatsChanged);
+    } else {
+        log::warn!("phone marked a chat read that is not stored: {}", jid::redact(&jid.to_non_ad().to_string()));
     }
 }
 
@@ -1389,6 +1425,15 @@ mod tests {
         sh.set_settings(off);
         notify(&sh, &m, "");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn phone_read_bound_comes_from_the_message_range() {
+        use whatsapp_rust::message_range;
+        assert_eq!(read_bound(None), None);
+        assert_eq!(read_bound(Some(&message_range(1_700_000_000, None, Vec::new()))), Some(1_700_000_000));
+        assert_eq!(read_bound(Some(&message_range(1_700_000_000_000, None, Vec::new()))), Some(1_700_000_000));
+        assert_eq!(read_bound(Some(&message_range(0, None, Vec::new()))), None, "an empty range means the whole chat");
     }
 
     #[test]

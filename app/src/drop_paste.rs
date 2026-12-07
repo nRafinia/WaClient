@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::winit::event::{ElementState, MouseButton, WindowEvent};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use wa_engine::api::OutgoingMediaKind;
 
@@ -242,10 +242,15 @@ pub fn format_size(bytes: u64) -> String {
 
 /// Delivers files dropped on the window. `on_drop` runs on the UI thread, so it
 /// may touch Slint handles directly. Replaces any event filter previously set
-/// on this window with `on_winit_window_event`.
-#[allow(dead_code)] // the app also wants the hover state: it uses `enable_file_drop_with_hover`
-pub fn enable_file_drop(window: &slint::Window, on_drop: impl Fn(Vec<PathBuf>) + 'static) {
-    enable_file_drop_with_hover(window, |_| {}, on_drop);
+/// on this window with `on_winit_window_event`. `on_right_button` is told when the
+/// right mouse button goes down (`true`, before Slint routes the press) and when it is
+/// over (`false`, once the release has been dispatched); see `MsgCtx` in theme.slint.
+pub fn enable_file_drop(
+    window: &slint::Window,
+    on_right_button: impl Fn(bool) + 'static,
+    on_drop: impl Fn(Vec<PathBuf>) + 'static,
+) {
+    enable_file_drop_with_hover(window, on_right_button, |_| {}, on_drop);
 }
 
 /// Like [`enable_file_drop`], and calls `on_hover(true)` when files are dragged
@@ -253,9 +258,11 @@ pub fn enable_file_drop(window: &slint::Window, on_drop: impl Fn(Vec<PathBuf>) +
 /// `DropOverlay`).
 pub fn enable_file_drop_with_hover(
     window: &slint::Window,
+    on_right_button: impl Fn(bool) + 'static,
     on_hover: impl Fn(bool) + 'static,
     on_drop: impl Fn(Vec<PathBuf>) + 'static,
 ) {
+    let on_right_button: Rc<dyn Fn(bool)> = Rc::new(on_right_button);
     let on_hover: Rc<dyn Fn(bool)> = Rc::new(on_hover);
     let on_drop: Rc<dyn Fn(Vec<PathBuf>)> = Rc::new(on_drop);
     let batch: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
@@ -268,6 +275,17 @@ pub fn enable_file_drop_with_hover(
             return EventResult::PreventDefault;
         }
         match event {
+            // The hook runs before Slint dispatches the event, so the bubbles' right-click
+            // catchers are already enabled when the press is routed. The release is
+            // dispatched after this call; the flag drops on the next loop turn.
+            WindowEvent::MouseInput { button: MouseButton::Right, state, .. } => match state {
+                ElementState::Pressed => on_right_button(true),
+                ElementState::Released => {
+                    let off = on_right_button.clone();
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || off(false));
+                }
+            },
+            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => on_right_button(false),
             WindowEvent::HoveredFile(_) => {
                 if !hovering.replace(true) {
                     on_hover(true);

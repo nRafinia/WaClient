@@ -1,5 +1,5 @@
 import { ListView, Spinner, Button } from "std-widgets.slint";
-import { PopupState, Theme, Avatar } from "theme.slint";
+import { PopupState, MsgCtx, Theme, Avatar } from "theme.slint";
 import { MsgItem, ReactionConfig, PhoneLinks, VoiceSpeed } from "msg.slint";
 import { PollBubble } from "poll_bubble.slint";
 import { ContactCard } from "contact_card.slint";
@@ -260,6 +260,19 @@ component SelText inherits TouchArea {
     }
 }
 
+// A TouchArea that also reports a right click, in window coordinates. A plain
+// TouchArea accepts every mouse button, so on its own it swallows the right click
+// and the bubble underneath never opens its message menu. Every clickable part of
+// a bubble uses this instead.
+component CtxArea inherits TouchArea {
+    callback context-menu(length, length);
+    pointer-event(e) => {
+        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+            root.context-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+}
+
 component Bubble inherits Rectangle {
     in property <MsgItem> m;
     in property <length> max-w;
@@ -277,6 +290,8 @@ component Bubble inherits Rectangle {
     callback contact-message(string);
     callback contact-copy(string);
     callback phone-lookup(string);
+    // Left click on the quote box: scroll to the quoted message.
+    callback quote-clicked(string);
     // The current in-chat search hit.
     in property <bool> highlighted;
     in property <bool> compact;
@@ -342,6 +357,11 @@ component Bubble inherits Rectangle {
         root.menu-x = clamp(root.m.mine ? px - root.menu-w : px, 6px - (root.absolute-position.x - root.view-x), root.view-w - root.menu-w - 6px - (root.absolute-position.x - root.view-x));
         root.menu-y = (root.absolute-position.y - root.view-y) + py + root.menu-h > root.view-h - 8px ? max(py - root.menu-h, 64px - (root.absolute-position.y - root.view-y)) : py;
         menu.show();
+    }
+
+    // Same, from a point in window coordinates (what CtxArea reports).
+    function open-menu-at(ax: length, ay: length) {
+        root.open-menu(ax - root.absolute-position.x, ay - root.absolute-position.y);
     }
 
     // The phone number a clicked phone link stands for, and its small menu.
@@ -419,6 +439,21 @@ component Bubble inherits Rectangle {
                 font-size: 13px * Theme.font-scale;
                 overflow: elide;
             }
+            // Right click is handled here (not passed on) because a TouchArea
+            // swallows it; it opens the same message menu as the bubble.
+            quote-ta := TouchArea {
+                mouse-cursor: root.compact ? MouseCursor.default : MouseCursor.pointer;
+                clicked => {
+                    if (!root.compact) {
+                        root.quote-clicked(root.m.quoted-id);
+                    }
+                }
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                        root.open-menu(self.absolute-position.x - root.absolute-position.x + self.mouse-x, self.absolute-position.y - root.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
         }
         // Image / sticker / video: picture (or placeholder) with a state overlay.
         if root.m.media-kind >= 1 && root.m.media-kind <= 3: HorizontalLayout {
@@ -486,7 +521,8 @@ component Bubble inherits Rectangle {
                         color: white;
                     }
                 }
-                TouchArea {
+                CtxArea {
+                    context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                     mouse-cursor: pointer;
                     clicked => {
                         if (root.m.downloading) {
@@ -516,7 +552,8 @@ component Bubble inherits Rectangle {
                 font-weight: 600;
                 vertical-alignment: center;
             }
-            TouchArea {
+            CtxArea {
+                context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                 mouse-cursor: pointer;
                 clicked => { root.download(); }
             }
@@ -573,7 +610,8 @@ component Bubble inherits Rectangle {
                 size: 22px;
                 color: Theme.secondary;
             }
-            TouchArea {
+            CtxArea {
+                context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                 mouse-cursor: pointer;
                 clicked => {
                     if (!root.m.downloading) {
@@ -593,7 +631,8 @@ component Bubble inherits Rectangle {
                     font-size: 12px;
                     vertical-alignment: center;
                 }
-                TouchArea {
+                CtxArea {
+                    context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                     mouse-cursor: pointer;
                     clicked => { root.show-in-folder(); }
                 }
@@ -647,7 +686,8 @@ component Bubble inherits Rectangle {
                     height: 14px;
                     background: #111b21;
                 }
-                TouchArea {
+                CtxArea {
+                    context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                     mouse-cursor: pointer;
                     clicked => {
                         if (!root.m.downloading) {
@@ -693,7 +733,8 @@ component Bubble inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                speed-ta := TouchArea {
+                speed-ta := CtxArea {
+                    context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                     mouse-cursor: pointer;
                     clicked => { VoiceSpeed.cycle(); }
                 }
@@ -707,7 +748,8 @@ component Bubble inherits Rectangle {
                 font-size: 12px;
                 overflow: elide;
             }
-            if root.m.failed && !root.m.downloading: TouchArea {
+            if root.m.failed && !root.m.downloading: CtxArea {
+                context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                 x: 46px;
                 mouse-cursor: pointer;
                 clicked => { root.toggle-play(); }
@@ -796,7 +838,8 @@ component Bubble inherits Rectangle {
                 font-size: 11.5px;
                 overflow: elide;
             }
-            TouchArea {
+            CtxArea {
+                context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                 mouse-cursor: pointer;
                 clicked => { root.open-link(root.m.link-url); }
             }
@@ -953,7 +996,8 @@ component Bubble inherits Rectangle {
                 color: Theme.tick-read;
                 font-size: 11.5px;
                 font-weight: 600;
-                TouchArea {
+                CtxArea {
+                    context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                     mouse-cursor: pointer;
                     clicked => { TranslateState.toggle(root.m.id); }
                 }
@@ -973,7 +1017,8 @@ component Bubble inherits Rectangle {
                 color: Theme.tick-read;
                 font-size: 11.5px;
                 font-weight: 600;
-                TouchArea {
+                CtxArea {
+                    context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                     mouse-cursor: pointer;
                     clicked => { TranslateState.retry(root.m.id); }
                 }
@@ -1033,7 +1078,8 @@ component Bubble inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     tint: footer-ta.has-hover ? Theme.text : Theme.secondary;
                 }
-                footer-ta := TouchArea {
+                footer-ta := CtxArea {
+                    context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
                     mouse-cursor: pointer;
                     clicked => { root.open-menu(root.width - 4px, root.height - 4px); }
                 }
@@ -1110,7 +1156,8 @@ component Bubble inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        react-ta := TouchArea {
+        react-ta := CtxArea {
+            context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
             x: 0px;
             width: root.m.revoked ? 0px : 26px;
             enabled: !root.m.revoked;
@@ -1126,7 +1173,8 @@ component Bubble inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        reply-ta := TouchArea {
+        reply-ta := CtxArea {
+            context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
             x: 26px;
             width: root.m.revoked ? 0px : 54px;
             enabled: !root.m.revoked;
@@ -1137,11 +1185,21 @@ component Bubble inherits Rectangle {
             x: parent.width - 24px + 7px;
             y: (parent.height - self.height) / 2;
         }
-        arrow-ta := TouchArea {
+        arrow-ta := CtxArea {
+            context-menu(ax, ay) => { root.open-menu-at(ax, ay); }
             x: parent.width - 24px;
             width: 24px;
             mouse-cursor: pointer;
             clicked => { root.open-menu(parent.x + parent.width - 6px, parent.y + parent.height); }
+        }
+    }
+
+    // Right-click catcher over everything in the bubble (see MsgCtx).
+    CtxArea {
+        enabled: MsgCtx.right-down;
+        context-menu(ax, ay) => {
+            MsgCtx.right-down = false;
+            root.open-menu-at(ax, ay);
         }
     }
 
@@ -1359,6 +1417,7 @@ component MsgRow inherits VerticalLayout {
     callback contact-message(string);
     callback contact-copy(string);
     callback phone-lookup(string);
+    callback quote-clicked(string);
     // Called with this row's position while a search jump is settling.
     callback jump-here(length, length);
     in property <length> view-x;
@@ -1527,6 +1586,7 @@ component MsgRow inherits VerticalLayout {
                 contact-message(digits) => { root.contact-message(digits); }
                 contact-copy(phone) => { root.contact-copy(phone); }
                 phone-lookup(digits) => { root.phone-lookup(digits); }
+                quote-clicked(id) => { root.quote-clicked(id); }
                 view-x: root.view-x;
                 view-y: root.view-y;
                 view-w: root.view-w;
@@ -1648,6 +1708,7 @@ export component ChatView inherits Rectangle {
     callback contact-message(string);
     callback contact-copy(string);
     callback phone-lookup(string);
+    callback quote-clicked(string);
     callback header-clicked();
 
     background: Theme.chat-bg;
@@ -2128,6 +2189,7 @@ export component ChatView inherits Rectangle {
                 contact-message(digits) => { root.contact-message(digits); }
                 contact-copy(phone) => { root.contact-copy(phone); }
                 phone-lookup(digits) => { root.phone-lookup(digits); }
+                quote-clicked(id) => { root.quote-clicked(id); }
                 reply(id) => { root.reply-to(id); }
                 download(id) => { root.download(id); }
                 open(id) => { root.open(id); }

@@ -748,7 +748,16 @@ impl App {
         });
 
         // Ctrl shortcuts on non-Latin layouts; nothing is dropped into pop-outs.
-        drop_paste::enable_file_drop(w.window(), |_| {});
+        let weak_ctx = w.as_weak();
+        drop_paste::enable_file_drop(
+            w.window(),
+            move |down| {
+                if let Some(w) = weak_ctx.upgrade() {
+                    w.global::<crate::MsgCtx>().set_right_down(down);
+                }
+            },
+            |_| {},
+        );
 
         let key = p.key.clone();
         let weak_win = w.as_weak();
@@ -1624,6 +1633,18 @@ impl App {
                             a.popout_reply(&p, &id);
                         }
                         a.popout_send(&p, "Sent from the pop-out window");
+                    }
+                    // `popout-rclick:X,Y`: a real right click at that client pixel of the
+                    // pop-out, then whether a popup (the message menu) is open.
+                    w if w.starts_with("popout-rclick:") => {
+                        let xy = w.trim_start_matches("popout-rclick:").split_once(',');
+                        let xy = xy.and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?)));
+                        if let Some((x, y)) = xy {
+                            App::demo_click_window(p.win.window(), x, y, true);
+                            Timer::single_shot(Duration::from_millis(500), move || {
+                                log::warn!("demo: pop-out popups open = {}", p.win.global::<crate::PopupState>().get_open());
+                            });
+                        }
                     }
                     "popout-lock" => a.demo_lock(),
                     "popout-reopen" => {
