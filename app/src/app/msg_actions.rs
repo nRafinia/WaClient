@@ -440,7 +440,12 @@ mod demo {
         /// Left or right click at client pixel (x, y), as real input messages.
         pub(in crate::app) fn demo_click(&self, x: i32, y: i32, right: bool) {
             let Some(win) = self.win() else { return };
-            let handle = win.window().window_handle();
+            Self::demo_click_window(win.window(), x, y, right);
+        }
+
+        /// The same for any of this program's windows (a pop-out).
+        pub(in crate::app) fn demo_click_window(window: &slint::Window, x: i32, y: i32, right: bool) {
+            let handle = window.window_handle();
             let Some(hwnd) = handle.window_handle().ok().and_then(|h| match h.as_raw() {
                 RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
                 _ => None,

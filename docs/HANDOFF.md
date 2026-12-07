@@ -1,4 +1,4 @@
-# WaClient — handoff notes (state as of 2026-11-24, v0.13.0)
+# WaClient — handoff notes (state as of 2026-12-07, v0.14.0)
 
 Read this first in a new session. It records what exists, what was decided and why,
 what is untested, and how to work on the project safely. README.md is the user-facing
@@ -23,7 +23,7 @@ client to look as much like the official one as possible.
 | What | Command |
 |---|---|
 | Build (debug) | `cargo build -p waclient` |
-| Test all | `cargo test --workspace` (1238 passing at v0.13.0, 4 ignored) |
+| Test all | `cargo test --workspace` (1246 passing at v0.14.0, 4 ignored) |
 | Test one area | `cargo test -p wa_engine <filter>` / `cargo test -p waclient <filter>` |
 | Engine+store only | `cargo build -p wa_engine -p wa_store` |
 | Store perf smoke | `cargo test -p wa_store --test perf -- --ignored` |
@@ -196,8 +196,25 @@ client to look as much like the official one as possible.
   Connecting/Failed/Pending, pushed from `refresh_rail` (borrow-safe, deferred on conflict); tooltip
   never shows host/port/login. Demo: `WACLIENT_DEMO_UI=proxy-badge WACLIENT_DEMO_PROXY=...`.
 
+- Read-state sync (0.14.0): opening a chat captures the newest seen row BEFORE receipts
+  (`account::newest_range`), then pushes `markChatAsRead` read=true with that range
+  (`sync_chat_read`, deduped per chat by `ReadPush`: skip if already pushed up to that bound, one
+  in flight, latest pending wins; `forget_read_push` on mark-unread). After a successful push the
+  local counter is clamped to newer incoming rows (`clamp_unread_after`). Phone read=true →
+  `apply_remote_read` on every PN/LID candidate key up to the range bound; warn (redacted) if none.
+- Bubble right-click (0.14.0): in Slint 1.19 every TouchArea and StyledText swallows the right
+  button. `CtxArea` forwards right-up to the bubble menu; plus a topmost per-bubble overlay enabled
+  only while `MsgCtx.right-down` is true, set from the window's single winit hook in
+  `drop_paste.rs` (runs before Slint dispatch; reset after release / CursorLeft / focus loss).
+  Any new clickable element inside a bubble is covered by the overlay automatically.
+- Quote jump (0.14.0): `jump_to_quoted` closes in-chat search, reuses `search_jump`, 1.5 s highlight
+  via `quote_timer` (stopped on chat/profile switch; clears only if the highlight is still its own).
+  Main window only.
+
 ## 6. Untested on a real account / real hardware (ask the user to verify)
 
+- 0.14.0: read sync both ways with a real phone (look for the redacted warn lines), right-click
+  everywhere on real messages, quote jump on real history.
 - 0.13.0: proxy shield tooltip/click/keyboard live; text selection with Persian-layout Ctrl+C,
   scrolling performance in long chats.
 - 0.12.0: automatic recovery after a real proxy drop / proxy restart and re-delivery of pending

@@ -1049,10 +1049,14 @@ impl App {
         let go = move || {
             with_app(|a| {
                 a.search_jump(&id);
+                let id = id.clone();
                 HIGHLIGHT.with(|t| {
-                    t.start(TimerMode::SingleShot, JUMP_HIGHLIGHT, || {
+                    t.start(TimerMode::SingleShot, JUMP_HIGHLIGHT, move || {
                         with_app(|a| {
-                            if let Some(w) = a.win().filter(|w| !w.get_search_open()) {
+                            let still_ours = |w: &crate::MainWindow| {
+                                crate::models::should_clear_highlight(w.get_highlight_id().as_str(), &id)
+                            };
+                            if let Some(w) = a.win().filter(|w| !w.get_search_open() && still_ours(w)) {
                                 w.set_highlight_id(Default::default());
                             }
                         });

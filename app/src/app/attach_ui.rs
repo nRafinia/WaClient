@@ -48,6 +48,14 @@ impl AttachState {
         win.set_attach_items(ModelRc::from(self.model.clone()));
         drop_paste::enable_file_drop_with_hover(
             win.window(),
+            {
+                let weak = win.as_weak();
+                move |down| {
+                    if let Some(w) = weak.upgrade() {
+                        w.global::<crate::MsgCtx>().set_right_down(down);
+                    }
+                }
+            },
             |on| with_app(|a| a.set_drop_hover(on)),
             |paths| with_app(|a| a.drop_files(paths)),
         );

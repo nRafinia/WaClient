@@ -1872,3 +1872,53 @@ fn export_range_is_half_open() {
     assert_eq!(s.export_count(A, Some(20), None).unwrap(), 2);
     assert_eq!(s.export_count(A, None, Some(10)).unwrap(), 0);
 }
+
+#[test]
+fn remote_read_clears_only_messages_up_to_the_range() {
+    let s = Store::open_in_memory().unwrap();
+    s.upsert_chat(A, ChatKind::Dm, None).unwrap();
+    for (id, ts) in [("a", 10), ("b", 20), ("c", 30)] {
+        s.insert_message(&msg(A, id, ts, false), true).unwrap();
+    }
+    s.insert_message(&msg(A, "mine", 25, true), true).unwrap();
+    assert_eq!(chat(&s, A).unread, 3);
+
+    assert!(s.apply_remote_read(A, Some(20)).unwrap());
+    assert_eq!(chat(&s, A).unread, 1, "the message newer than the range stays unread");
+    assert_eq!(s.unreceipted_incoming(A, 0, 10).unwrap(), vec![("c".to_string(), A.to_string())]);
+
+    assert!(s.apply_remote_read(A, None).unwrap());
+    assert_eq!(chat(&s, A).unread, 0);
+    assert!(s.unreceipted_incoming(A, 0, 10).unwrap().is_empty());
+}
+
+#[test]
+fn remote_read_never_raises_the_counter_and_reports_unknown_chats() {
+    let s = Store::open_in_memory().unwrap();
+    s.upsert_chat(A, ChatKind::Dm, None).unwrap();
+    s.insert_message(&msg(A, "a", 10, false), false).unwrap();
+    s.insert_message(&msg(A, "b", 20, false), false).unwrap();
+    assert_eq!(chat(&s, A).unread, 0);
+    s.apply_remote_read(A, Some(5)).unwrap();
+    assert_eq!(chat(&s, A).unread, 0, "two newer messages must not raise a zero counter");
+
+    s.set_unread(A, 1).unwrap();
+    s.apply_remote_read(A, Some(100)).unwrap();
+    assert_eq!(chat(&s, A).unread, 0, "a manual unread mark is cleared by a read");
+
+    assert!(!s.apply_remote_read("999@s.whatsapp.net", None).unwrap());
+}
+
+#[test]
+fn clamp_unread_keeps_only_newer_incoming_and_leaves_receipts_alone() {
+    let s = Store::open_in_memory().unwrap();
+    s.upsert_chat(A, ChatKind::Dm, None).unwrap();
+    for (id, ts) in [("a", 10), ("b", 20), ("c", 30)] {
+        s.insert_message(&msg(A, id, ts, false), true).unwrap();
+    }
+    s.clamp_unread_after(A, 20).unwrap();
+    assert_eq!(chat(&s, A).unread, 1);
+    assert_eq!(s.unreceipted_incoming(A, 0, 10).unwrap().len(), 3);
+    s.clamp_unread_after(A, 0).unwrap();
+    assert_eq!(chat(&s, A).unread, 1, "never raised");
+}

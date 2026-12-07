@@ -46,10 +46,70 @@ pub(crate) struct AccountState {
     blocklist: Mutex<BlocklistCache>,
     /// App-state chat commands running now; an app-state reset waits for zero.
     pub(crate) app_state_inflight: AtomicU32,
+    read_pushes: Mutex<std::collections::HashMap<String, ReadPush>>,
+}
+
+/// Per chat: what the phone was last told and whether a push is running.
+#[derive(Default)]
+pub(crate) struct ReadPush {
+    pushed_ts: i64,
+    inflight: bool,
+    pending: Option<NewestRange>,
+}
+
+/// What to do with a "chat was read" push request.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PushDecision {
+    /// Nothing newer than what the phone knows.
+    Skip,
+    /// A push is running; this request replaced the pending one.
+    Queued,
+    /// Start pushing now.
+    Start,
+}
+
+impl ReadPush {
+    pub(crate) fn request(&mut self, ts: i64, pending: impl FnOnce() -> NewestRange) -> PushDecision {
+        if ts <= self.pushed_ts {
+            return PushDecision::Skip;
+        }
+        if self.inflight {
+            if self.pending.as_ref().is_none_or(|p| p.ts < ts) {
+                self.pending = Some(pending());
+            }
+            return PushDecision::Queued;
+        }
+        self.inflight = true;
+        PushDecision::Start
+    }
+
+    /// Records the outcome of a push and returns the queued request that is
+    /// still newer than what the phone knows; `None` ends the in-flight state.
+    pub(crate) fn finish(&mut self, ts: i64, ok: bool) -> Option<NewestRange> {
+        if ok {
+            self.pushed_ts = self.pushed_ts.max(ts);
+        }
+        match self.pending.take() {
+            Some(p) if p.ts > self.pushed_ts => Some(p),
+            _ => {
+                self.inflight = false;
+                None
+            }
+        }
+    }
 }
 
 impl AccountState {
     /// Counts one running app-state command until the guard is dropped.
+    /// The phone must hear about the next read of this chat again (it was
+    /// marked unread since).
+    pub(crate) fn forget_read_push(&self, chat_jid: &str) {
+        let mut map = lock(&self.read_pushes);
+        if let Some(st) = map.get_mut(chat_jid) {
+            st.pushed_ts = 0;
+        }
+    }
+
     pub(crate) fn begin_app_state(&self) -> InflightGuard<'_> {
         self.app_state_inflight.fetch_add(1, Ordering::SeqCst);
         InflightGuard(&self.app_state_inflight)
@@ -112,14 +172,14 @@ pub(crate) fn unread_revert(current: i64, written: i64, previous: i64) -> Option
 
 /// The range other devices use to resolve conflicting chat actions, with the
 /// message that ends it (the bound for a local clear).
-struct NewestRange {
-    range: whatsapp_rust::SyncActionMessageRange,
-    ts: i64,
-    id: String,
+pub(crate) struct NewestRange {
+    pub(crate) range: whatsapp_rust::SyncActionMessageRange,
+    pub(crate) ts: i64,
+    pub(crate) id: String,
 }
 
 /// The newest stored message as a [`NewestRange`]; `None` for an empty chat.
-async fn newest_range(
+pub(crate) async fn newest_range(
     sh: &Shared,
     client: &Arc<Client>,
     chat: &Jid,
@@ -142,6 +202,7 @@ pub(crate) async fn mark_chat_unread(sh: &Shared, client: &Arc<Client>, chat_jid
     let Some((chat, previous)) = chat_for_flag_change(sh, chat_jid).await else {
         return;
     };
+    sh.account.forget_read_push(chat_jid);
     let written = unread_after_mark(previous.unread);
     if written != previous.unread {
         if let Err(e) = sh.store.set_unread(chat_jid, written) {
@@ -170,6 +231,53 @@ pub(crate) async fn mark_chat_unread(sh: &Shared, client: &Arc<Client>, chat_jid
         }
         sh.emit(UiEvent::ChatsChanged);
         reject(sh, app_state_failure(&e, "mark the chat as unread"));
+    }
+}
+
+/// Pushes "this chat was read" to the phone, with `seen` (the newest message
+/// the user had seen when the chat was read, captured before any receipt went
+/// out) as the range. Failures are logged at warn level and not shown: the chat
+/// is read here either way. One push per chat runs at a time; a newer request
+/// meanwhile replaces the queued one, and a chat already pushed up to `seen`
+/// is not pushed again.
+pub(crate) async fn sync_chat_read(sh: Shared, client: Arc<Client>, chat_jid: String, seen: NewestRange) {
+    let Ok(chat) = chat_jid.parse::<Jid>() else {
+        log::warn!("MarkChatRead sync skipped: invalid chat address {}", redact(&chat_jid));
+        return;
+    };
+    let decision = {
+        let mut map = lock(&sh.account.read_pushes);
+        map.entry(chat_jid.clone()).or_default().request(seen.ts, || NewestRange {
+            range: seen.range.clone(),
+            ts: seen.ts,
+            id: seen.id.clone(),
+        })
+    };
+    if decision != PushDecision::Start {
+        log::debug!("MarkChatRead sync for {}: {decision:?}", redact(&chat_jid));
+        return;
+    }
+    let _busy = sh.account.begin_app_state();
+    let mut current = seen;
+    loop {
+        let actions = client.chat_actions();
+        let result =
+            with_app_state_timeout(actions.mark_chat_as_read(&chat, true, Some(current.range.clone()))).await;
+        log_flag_outcome("MarkChatRead", &chat_jid, &result);
+        let ok = result.is_ok();
+        if ok {
+            // The phone now agrees up to `current`: the local counter keeps
+            // only what is newer (it can exceed what the receipts covered).
+            if let Err(e) = sh.store.clamp_unread_after(&chat_jid, current.ts) {
+                log::error!("clamping the unread counter failed: {e}");
+            }
+            sh.emit(UiEvent::ChatsChanged);
+        }
+        let next = lock(&sh.account.read_pushes).entry(chat_jid.clone()).or_default().finish(current.ts, ok);
+        match next {
+            Some(n) => current = n,
+            None => break,
+        }
     }
 }
 
@@ -566,6 +674,33 @@ async fn remove_own_picture(sh: &Shared, client: &Arc<Client>, jid: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seen(ts: i64) -> NewestRange {
+        NewestRange { range: whatsapp_rust::message_range(ts, None, Vec::new()), ts, id: format!("m{ts}") }
+    }
+
+    #[test]
+    fn read_pushes_dedup_queue_and_skip_known_bounds() {
+        let mut st = ReadPush::default();
+        assert_eq!(st.request(10, || seen(10)), PushDecision::Start);
+        assert_eq!(st.request(12, || seen(12)), PushDecision::Queued);
+        assert_eq!(st.request(11, || seen(11)), PushDecision::Queued, "an older request does not replace the newer one");
+        assert_eq!(st.finish(10, true).map(|n| n.ts), Some(12));
+        assert!(st.finish(12, true).is_none());
+        assert_eq!(st.request(12, || seen(12)), PushDecision::Skip, "already pushed");
+        assert_eq!(st.request(13, || seen(13)), PushDecision::Start);
+    }
+
+    #[test]
+    fn a_failed_push_is_not_remembered_and_unread_marks_reset_it() {
+        let mut st = ReadPush::default();
+        assert_eq!(st.request(10, || seen(10)), PushDecision::Start);
+        assert!(st.finish(10, false).is_none());
+        assert_eq!(st.request(10, || seen(10)), PushDecision::Start, "retry after a failure");
+        st.finish(10, true);
+        st.pushed_ts = 0;
+        assert_eq!(st.request(10, || seen(10)), PushDecision::Start);
+    }
 
     #[test]
     fn marking_unread_shows_a_badge_without_lowering_a_count() {

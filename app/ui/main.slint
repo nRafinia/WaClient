@@ -1,5 +1,5 @@
 import { Palette, Button } from "std-widgets.slint";
-import { PopupState, Theme, ChatItem, ProfileItem } from "theme.slint";
+import { PopupState, MsgCtx, Theme, ChatItem, ProfileItem } from "theme.slint";
 import { MsgItem, ReactionConfig, ContactEntry, PhoneLinks, VoiceSpeed } from "msg.slint";
 import { PollOptionItem, PollActions } from "poll_bubble.slint";
 import { PollState, PollField, CreatePollDialog } from "poll_create.slint";
@@ -45,7 +45,7 @@ import { MediaViewer, MediaViewerState } from "media_viewer.slint";
 export { MediaViewerState }
 export { TextDir } from "chat_search.slint";
 
-export { ExportState, SavedMessages, NotifyInfo, SoundChoice, CalendarState, CalendarCell, SearchFilters, SearchHitItem, SenderItem, StorageUsage, StorageChat, StorageSegment, StorageType, ProxyState,FolderState, FolderTab, FolderPickRow, FolderMenuRow, CallState, CallBannerItem, GroupAdmin, GroupNew, MemberFailure, RequestRow, LockState, PollActions, PollState, PollField, PollVotes, VoteRow, StatusPost, LocationState, LocationActions, MsgOps, PickItem, ReceiptRow, StarredRow, AccountState, ChatActions, ContactRowItem, StorageState, StorageFolder, MovingWindow, PopupState, Theme, ChatItem, MsgItem, ProfileItem, ReactionConfig, PollOptionItem, ReactionChipItem, EmojiRow, EmojiTab, StickerItem, StickerState, SettingsModel, StatusEntry, StatusSlideItem, ContactInfoModel, GroupMemberItem, ContactEntry, GalleryThumb, GalleryDoc, GalleryLink, InfoGallery, AttachItem, AttachOptions, ShareState, ShareRow, TimerState, TimerOption, TranslateState, LangItem, MentionItem, Mentions, ComposeLang, ComposeTranslate, PhoneLinks, VoiceSpeed, AttachActions, Schedule, SchedRow, QuickPick }
+export { ExportState, SavedMessages, NotifyInfo, SoundChoice, CalendarState, CalendarCell, SearchFilters, SearchHitItem, SenderItem, StorageUsage, StorageChat, StorageSegment, StorageType, ProxyState,FolderState, FolderTab, FolderPickRow, FolderMenuRow, CallState, CallBannerItem, GroupAdmin, GroupNew, MemberFailure, RequestRow, LockState, PollActions, PollState, PollField, PollVotes, VoteRow, StatusPost, LocationState, LocationActions, MsgOps, PickItem, ReceiptRow, StarredRow, AccountState, ChatActions, ContactRowItem, StorageState, StorageFolder, MovingWindow, PopupState, MsgCtx, Theme, ChatItem, MsgItem, ProfileItem, ReactionConfig, PollOptionItem, ReactionChipItem, EmojiRow, EmojiTab, StickerItem, StickerState, SettingsModel, StatusEntry, StatusSlideItem, ContactInfoModel, GroupMemberItem, ContactEntry, GalleryThumb, GalleryDoc, GalleryLink, InfoGallery, AttachItem, AttachOptions, ShareState, ShareRow, TimerState, TimerOption, TranslateState, LangItem, MentionItem, Mentions, ComposeLang, ComposeTranslate, PhoneLinks, VoiceSpeed, AttachActions, Schedule, SchedRow, QuickPick }
 
 export component MainWindow inherits Window {
     in property <string> window-title: "WaClient";
@@ -246,6 +246,7 @@ export component MainWindow inherits Window {
     callback contact-message(string);
     callback contact-copy(string);
     callback phone-lookup(string);
+    callback quote-clicked(string);
     callback chats-visible(int, int);
     callback info-open();
     callback info-close();
@@ -502,6 +503,7 @@ export component MainWindow inherits Window {
                     contact-message(digits) => { root.contact-message(digits); }
                     contact-copy(phone) => { root.contact-copy(phone); }
                     phone-lookup(digits) => { root.phone-lookup(digits); }
+                    quote-clicked(id) => { root.quote-clicked(id); }
                     header-clicked => {
                         MsgOps.panel-close();
                         root.info-open();

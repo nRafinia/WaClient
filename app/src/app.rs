@@ -72,6 +72,8 @@ use crate::status_view::{PollViewModel, poll_view_model};
 use crate::{ChatItem, MainWindow, MsgItem, ProfileItem, VoiceSpeed, audio, bridge, qr, shell};
 
 const PAGE: usize = 50;
+/// How long a message reached through its quote box stays highlighted.
+const QUOTE_HIGHLIGHT: Duration = Duration::from_millis(1500);
 const TYPING_TTL: Duration = Duration::from_secs(6);
 const TYPING_RESEND: Duration = Duration::from_secs(5);
 const TYPING_PAUSE: Duration = Duration::from_secs(3);
@@ -274,6 +276,7 @@ struct ProfileState {
     unread: Cell<u32>,
     qr_timer: Timer,
     hint_timer: Timer,
+    quote_timer: Timer,
     remove_timer: Timer,
     removal: Cell<Removal>,
     fatal_msg: RefCell<Option<String>>,
@@ -371,6 +374,7 @@ fn new_state(
         unread: Cell::new(unread),
         qr_timer: Timer::default(),
         hint_timer: Timer::default(),
+        quote_timer: Timer::default(),
         remove_timer: Timer::default(),
         removal: Cell::new(Removal::No),
         fatal_msg: RefCell::new(None),
@@ -722,6 +726,7 @@ impl App {
         win.on_copy_text(|id| with_app(|a| a.copy_message_or_coords(id.as_str())));
         win.on_delete_message(|id, everyone| with_app(|a| a.delete_message(id.as_str(), everyone)));
         win.on_open_link(|url| with_app(|a| a.open_link(url.as_str())));
+        win.on_quote_clicked(|id| with_app(|a| a.jump_to_quoted(id.as_str())));
         win.on_contact_message(|digits| with_app(|a| a.contact_message(digits.as_str())));
         win.on_contact_copy(|phone| with_app(|a| a.copy_text(phone.as_str())));
         win.on_chat_mark_read(|jid| with_app(|a| a.send(Command::MarkChatRead { chat_jid: jid.to_string() })));
@@ -854,6 +859,7 @@ impl App {
         // with no chat open.
         self.status_close();
         self.media_viewer_close();
+        self.p().quote_timer.stop();
         self.close_chat();
         // Pickers and dialogs were opened for the outgoing profile.
         self.share_profile_changed();
@@ -1960,6 +1966,36 @@ impl App {
         }
     }
 
+    /// Scrolls to the message a reply quotes (loading a window around it when
+    /// needed) and flashes it; a toast when the original isn't stored.
+    fn jump_to_quoted(&self, quoted_id: &str) {
+        let p = self.p();
+        // An open in-chat search would own the highlight; it is closed first.
+        if self.win().is_some_and(|w| w.get_search_open()) {
+            self.search_close();
+        }
+        let Some(jid) = p.st.borrow().selected.clone() else { return };
+        let target = {
+            let st = p.st.borrow();
+            models::resolve_quote_target(quoted_id, st.msgs.iter().map(|m| m.id.as_str()), || {
+                matches!(p.store.message(&jid, quoted_id), Ok(Some(_)))
+            })
+        };
+        if target == models::QuoteTarget::Unavailable {
+            self.show_toast("The original message isn't available");
+            return;
+        }
+        self.search_jump(quoted_id);
+        let id = quoted_id.to_string();
+        p.quote_timer.start(TimerMode::SingleShot, QUOTE_HIGHLIGHT, move || {
+            with_app(|a| {
+                if let Some(w) = a.win().filter(|w| models::should_clear_highlight(w.get_highlight_id().as_str(), &id)) {
+                    w.set_highlight_id(Default::default());
+                }
+            });
+        });
+    }
+
     /// Leaves the window around a jump target and shows the newest messages.
     fn jump_latest(&self) {
         let p = self.p();
@@ -2253,6 +2289,7 @@ impl App {
         if self.p().st.borrow().selected.as_deref() == Some(jid) {
             return;
         }
+        self.p().quote_timer.stop();
         self.saved_ensure_chat(jid);
         self.media_viewer_close();
         self.ops_chat_leaving(true);
@@ -3461,6 +3498,12 @@ impl App {
             }
             // Scrolls the message list to its very top (history paging demo).
             "scroll-top" => win.invoke_restore_scroll(1.0e9, 0.0),
+            // `scroll:N`: puts the list N px below its top (to reach a given bubble).
+            a if a.starts_with("scroll:") => {
+                if let Ok(n) = a.trim_start_matches("scroll:").parse::<f32>() {
+                    win.invoke_restore_scroll(-n, win.invoke_content_h());
+                }
+            }
             "jump-date" => self.demo_jump_date(),
             "jump-pick" => self.demo_jump_pick(),
             a if a.starts_with("search-filters") => self.demo_search_filters(a),

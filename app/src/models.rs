@@ -532,6 +532,7 @@ pub fn msg_item(m: &MessageRow, is_group: bool, images: MsgImages, ui: RowUi<'_>
         sender: sender.into(),
         text: m.text.as_deref().unwrap_or("").into(),
         quoted: one_line(&crate::format::strip(m.quoted_preview.as_deref().unwrap_or(""))).into(),
+        quoted_id: m.quoted_id.as_deref().unwrap_or("").into(),
         time: format_clock(m.ts).into(),
         status: status_code(m),
         media_label: if m.revoked || ui.poll.is_some() || is_contact { String::new() } else { kind_label(m) }.into(),
@@ -657,6 +658,41 @@ pub fn is_notice(id: &str) -> bool {
     id.starts_with("EPH-") || id.starts_with("GRP-") || id.starts_with("CALL-")
 }
 
+/// Where a quoted message can be found when its quote box is clicked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum QuoteTarget {
+    /// Already in the chat view; scroll to it.
+    Loaded,
+    /// Stored but outside the loaded rows; a window around it must be loaded.
+    NeedsLoad,
+    /// Not in the local database (or the quote carries no id).
+    Unavailable,
+}
+
+/// `in_store` is only evaluated when the id is not among the loaded rows.
+pub fn resolve_quote_target<'a>(
+    quoted_id: &str,
+    loaded_ids: impl IntoIterator<Item = &'a str>,
+    in_store: impl FnOnce() -> bool,
+) -> QuoteTarget {
+    if quoted_id.is_empty() {
+        return QuoteTarget::Unavailable;
+    }
+    if loaded_ids.into_iter().any(|id| id == quoted_id) {
+        QuoteTarget::Loaded
+    } else if in_store() {
+        QuoteTarget::NeedsLoad
+    } else {
+        QuoteTarget::Unavailable
+    }
+}
+
+/// A highlight timer may clear the highlight only while it still shows the
+/// id that timer set; a newer highlight (search, quote, jump) is left alone.
+pub fn should_clear_highlight(current: &str, set_by_timer: &str) -> bool {
+    !set_by_timer.is_empty() && current == set_by_timer
+}
+
 pub fn separator_item(ts: i64, now: DateTime<Local>) -> MsgItem {
     MsgItem {
         id: SharedString::default(),
@@ -668,6 +704,7 @@ pub fn separator_item(ts: i64, now: DateTime<Local>) -> MsgItem {
         sender_color: Color::default(),
         text: SharedString::default(),
         quoted: SharedString::default(),
+        quoted_id: SharedString::default(),
         time: SharedString::default(),
         status: 0,
         media_label: SharedString::default(),
@@ -781,6 +818,25 @@ pub fn new_day(prev_ts: Option<i64>, ts: i64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn highlight_cleared_only_when_still_ours() {
+        use super::should_clear_highlight;
+        assert!(should_clear_highlight("m1", "m1"));
+        assert!(!should_clear_highlight("m2", "m1"));
+        assert!(!should_clear_highlight("", "m1"));
+        assert!(!should_clear_highlight("", ""));
+    }
+
+    #[test]
+    fn quote_target_resolution() {
+        use super::{QuoteTarget, resolve_quote_target};
+        let ids = ["a", "b"];
+        assert_eq!(resolve_quote_target("b", ids, || panic!("no store lookup")), QuoteTarget::Loaded);
+        assert_eq!(resolve_quote_target("z", ids, || true), QuoteTarget::NeedsLoad);
+        assert_eq!(resolve_quote_target("z", ids, || false), QuoteTarget::Unavailable);
+        assert_eq!(resolve_quote_target("", ids, || true), QuoteTarget::Unavailable);
+    }
+
     use super::*;
 
     #[test]

@@ -1135,6 +1135,45 @@ impl Store {
         Ok(rows)
     }
 
+    /// Applies a read state another device reports: incoming messages up to
+    /// `up_to_ts` (`None` = all) count as read (no receipt is owed for them any
+    /// more) and the unread counter drops to the number of incoming messages
+    /// newer than that, never above its current value. Returns `false` when
+    /// the chat is not stored.
+    pub fn apply_remote_read(&self, chat_jid: &str, up_to_ts: Option<i64>) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let bound = up_to_ts.unwrap_or(i64::MAX);
+        tx.execute(
+            "UPDATE messages SET receipt_sent = 1 \
+             WHERE chat_jid = ?1 AND from_me = 0 AND receipt_sent = 0 AND ts <= ?2",
+            params![chat_jid, bound],
+        )?;
+        let newer: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM messages \
+             WHERE chat_jid = ?1 AND from_me = 0 AND revoked = 0 AND ts > ?2",
+            params![chat_jid, bound],
+            |r| r.get(0),
+        )?;
+        let found = tx.execute(
+            "UPDATE chats SET unread = MIN(unread, ?2) WHERE jid = ?1",
+            params![chat_jid, newer],
+        )? > 0;
+        tx.commit()?;
+        Ok(found)
+    }
+
+    /// Lowers the unread counter to the number of incoming messages newer than
+    /// `ts` (never raises it), without touching receipt bookkeeping.
+    pub fn clamp_unread_after(&self, chat_jid: &str, ts: i64) -> Result<()> {
+        self.lock().execute(
+            "UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages \
+             WHERE chat_jid = ?1 AND from_me = 0 AND revoked = 0 AND ts > ?2)) WHERE jid = ?1",
+            params![chat_jid, ts],
+        )?;
+        Ok(())
+    }
+
     /// Records that a read receipt went out for these messages.
     pub fn mark_receipts_sent(&self, chat_jid: &str, ids: &[String]) -> Result<()> {
         let mut conn = self.lock();

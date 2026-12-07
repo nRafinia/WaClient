@@ -469,6 +469,16 @@ mono *verbatim*
             false,
         )?;
     }
+    // Replies at the end: one quotes a message far up (needs a history window), one quotes a
+    // message that is not stored.
+    let mut far = msg(bob, "b400", ME, now - 10 * day + 400 * 60, "Replying to something way back");
+    far.quoted_id = Some("b120".into());
+    far.quoted_preview = Some("Message number 120".into());
+    store.insert_message(&far, false)?;
+    let mut gone = msg(bob, "b401", bob, now - 10 * day + 401 * 60, "And this one answers a deleted message");
+    gone.quoted_id = Some("deleted-original".into());
+    gone.quoted_preview = Some("A message that is no longer here".into());
+    store.insert_message(&gone, false)?;
     store.set_unread(bob, 0)?;
     Ok(Arc::new(store))
 }
